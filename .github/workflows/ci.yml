@@ -34,13 +34,16 @@ jobs:
           node-version: 22
 
       - name: Lint Markdown
-        run: npx --yes markdownlint-cli2@0.23.3 "README.md"
+        run: npx --yes markdownlint-cli2@0.23.3 "README.md" "README.zh-CN.md"
 
       - name: Validate repository standards
         run: |
           set -euo pipefail
           test -s README.md
+          test -s README.zh-CN.md
           test -s LICENSE
+          grep -q "README.zh-CN.md" README.md
+          grep -q "README.md" README.zh-CN.md
           python3 -c "import json; json.load(open('.releaserc.json'))"
           python3 -c "import json; json.load(open('.markdownlint.json'))"
           echo "repository standards OK"
