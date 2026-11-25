@@ -1,7 +1,10 @@
 # litearm-vla
 
+English | [简体中文](README.zh-CN.md)
+
 VLA embodiment and data adaptation (pi0.5, GR00T, gripper action dimensions) for
-the **LiteArm robotic manipulator series**.
+the LiteArm robotic manipulator series, for developers preparing demonstration
+data and policy checkpoints.
 
 > **Status:** repository initialized. Source code, packaging and documentation
 > have not landed yet.
@@ -26,8 +29,9 @@ the **LiteArm robotic manipulator series**.
 ## Repository standards
 
 This repository follows the shared NEXFORM ROBOTICS repository standards: the
-agent operating rules in [`.nexform-standards.json`](.nexform-standards.json), Conventional Commits, and
-automated semantic-release versioning on every merge to `main`.
+agent operating rules in [`.nexform-standards.json`](.nexform-standards.json),
+Conventional Commits, and automated semantic-release versioning on every merge
+to `main`.
 
 ## License
 
