@@ -14,8 +14,8 @@
   `../lerobot_robot_litearm/docs/teleop-record-bridge.md`。配方假设桥在
   `127.0.0.1:17449` 发布数据。
 
-录制期间，录制桥应当是唯一占用从臂 USB CDC 和夹爪 CAN 总线的进程。开始前
-停止其他 GUI 或桥进程。
+录制期间，遥操作 GUI 独占从臂 USB CDC 和夹爪 CAN 总线。录制桥订阅 GUI 的
+状态流，LeRobot 录制器从桥读取数据。不要让其他进程打开同一设备。
 
 ## 1. 配置工位
 

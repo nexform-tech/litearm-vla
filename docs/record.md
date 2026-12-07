@@ -14,9 +14,10 @@ operate the arm on a configured station.
   in the plugin repository at `../lerobot_robot_litearm/docs/teleop-record-bridge.md`.
   The recipe assumes the bridge publishes on `127.0.0.1:17449`.
 
-The recording bridge is the only process that should own the follower USB CDC
-device and the gripper CAN bus while you record. Stop other GUI or bridge
-processes before you start.
+The teleop GUI owns the follower USB CDC device and the gripper CAN bus while
+you record. The recording bridge subscribes to the GUI status stream, and the
+LeRobot recorder reads from the bridge. Do not start another process that opens
+the same devices.
 
 ## 1. Configure the station
 
