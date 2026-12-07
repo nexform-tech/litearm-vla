@@ -1,0 +1,9 @@
+.git
+.venv
+**/.venv
+data/
+outputs/
+checkpoints/
+*.log
+__pycache__/
+*.pyc

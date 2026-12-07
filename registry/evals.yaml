@@ -1,0 +1,13 @@
+# Evaluation registry. One entry per supervised real-robot evaluation run.
+# Keep evaluation datasets under data/eval_<run_id>/ and out of training sets.
+
+evals: []
+
+# Template:
+# evals:
+#   - id: 20261207_eval_act_01
+#     policy: act_pick_place_v10
+#     dataset: eval_20261207_eval_act_01
+#     episodes: 1
+#     success: 0
+#     status: pilot

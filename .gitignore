@@ -1,6 +1,15 @@
 # Local LeRobot datasets and recordings
 /data/
 
+# Training outputs
+/outputs/
+/checkpoints/
+/runs/
+*.log
+
+# Local station overrides (machine-specific device paths and calibration)
+stations/*/station.env
+
 # Python bytecode and caches
 __pycache__/
 *.py[codz]
@@ -27,7 +36,6 @@ venv/
 env/
 
 # Training artifacts
-checkpoints/
 wandb/
 lightning_logs/
 datasets/

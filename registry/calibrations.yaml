@@ -1,0 +1,11 @@
+# Calibration registry. One entry per active arm and gripper calibration.
+# Store the calibration JSON under assets/calibration/ and record its hash.
+
+calibrations: []
+
+# Template:
+# calibrations:
+#   - arm_serial: ARM-0007
+#     file: assets/calibration/ARM-0007_2026-12-07.json
+#     sha256: replace-with-the-file-hash
+#     status: active

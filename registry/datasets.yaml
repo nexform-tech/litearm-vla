@@ -1,0 +1,31 @@
+# Dataset registry. One entry per released dataset.
+# Local entries store a root path. Hub entries replace `root` with `repo_id`
+# and `revision`; see docs/resource-management.md.
+
+datasets:
+  - id: litearm-pick-place-v10
+    robot_type: litearm_kinesthetic
+    camera_keys: [observation.images.wrist]
+    state_dim: 8
+    action_dim: 8
+    episodes: 34
+    frames: 12001
+    fps: 30
+    codebase_version: v3.0
+    storage: local
+    root: data/litearm-pick-place-v10
+    status: recorded
+
+  # Template for the next recording:
+  # - id: litearm_pick_red_cup_bench-a_c1_v1
+  #   robot_type: litearm_grip_camera
+  #   camera_keys: [observation.images.wrist, observation.images.front]
+  #   state_dim: 8
+  #   action_dim: 8
+  #   episodes: 0
+  #   frames: 0
+  #   fps: 30
+  #   codebase_version: v3.0
+  #   storage: local
+  #   root: data/litearm_pick_red_cup_bench-a_c1_v1
+  #   status: recorded
