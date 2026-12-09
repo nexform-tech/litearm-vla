@@ -91,6 +91,14 @@ The output is a complete LeRobot v3.0 dataset:
 - `meta/info.json`, `meta/stats.json`, and `meta/episodes/` are rebuilt.
 - `trim_report.json` records the per-episode decision and the video mode.
 
+The new dataset is written to a sibling temporary directory, validated, and
+only then replaces `--dst`. A failed `--overwrite` leaves the previous output
+untouched. The data parquet keeps the source Arrow schema when it is available.
+
+Source `info.json` splits are mapped onto the kept episodes. A split with no
+kept episodes is omitted; a non-contiguous split is written as comma-separated
+ranges.
+
 Numeric statistics are recomputed. Image and video statistics are copied from
 the source because they are sampled rather than frame-exact; their `count` is
 the source sample count, not the kept frame count. Re-encoding shifts the pixel
@@ -112,7 +120,7 @@ statistics slightly.
 | `--reencode-video` | off | Re-encode video instead of copying it |
 | `--video-crf` | `23` | libx264 CRF; lower keeps more detail |
 | `--video-preset` | `veryfast` | libx264 preset; `medium` keeps slightly more detail |
-| `--overwrite` | off | Replace an existing output directory |
+| `--overwrite` | off | Replace an existing output after the new output validates |
 
 ## Video modes
 

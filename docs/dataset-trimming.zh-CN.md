@@ -84,6 +84,12 @@ envs/lerobot-0.4.4/.venv/bin/python scripts/trim_idle_episodes.py \
 - `meta/info.json`、`meta/stats.json` 和 `meta/episodes/` 会重建。
 - `trim_report.json` 记录每条 episode 的裁剪决定和视频模式。
 
+新数据集先写到同级的临时目录，校验通过后才替换 `--dst`。`--overwrite`
+失败时，原有输出保持不变。源数据可用时，data parquet 会保留源 Arrow schema。
+
+源 `info.json` 的 splits 会映射到保留的 episode。没有保留 episode 的 split
+会被省略；裁剪后不连续的 split 写成逗号分隔的区间。
+
 数值统计会重新计算。图像和视频统计沿用源数据，因为这些统计基于采样而非
 逐帧精确值；其中 `count` 是源数据的采样数量，不是裁剪后的帧数。重编码会
 带来轻微偏移。
@@ -104,7 +110,7 @@ envs/lerobot-0.4.4/.venv/bin/python scripts/trim_idle_episodes.py \
 | `--reencode-video` | 关闭 | 重新编码视频，而不是复制 |
 | `--video-crf` | `23` | libx264 CRF；数值越低保留细节越多 |
 | `--video-preset` | `veryfast` | libx264 预设；`medium` 保留的细节略多 |
-| `--overwrite` | 关闭 | 覆盖已存在的输出目录 |
+| `--overwrite` | 关闭 | 新输出校验通过后替换已有目录 |
 
 ## 视频模式
 
