@@ -36,17 +36,25 @@ Numerical statistics are recomputed; image/video statistics are kept from the
 source because they are sampled rather than frame-exact. Their ``count`` is the
 source sample count, not the kept frame count. Re-encoding shifts the pixel
 statistics slightly.
+
+The output is written to a sibling temporary directory, validated, and then
+moved into place; a failed ``--overwrite`` leaves the previous dataset
+untouched. Source ``info.json`` splits are remapped to the kept episodes.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import tempfile
+import uuid
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 
@@ -63,6 +71,11 @@ def _read_data(root: Path) -> pd.DataFrame:
     if not files:
         raise SystemExit(f"no data parquet found under {root / 'data'}")
     return pd.concat([pd.read_parquet(path) for path in files], ignore_index=True)
+
+
+def _read_data_schema(root: Path) -> pa.Schema | None:
+    files = sorted((root / "data").rglob("*.parquet"))
+    return pq.read_schema(files[0]) if files else None
 
 
 def _motion_scale(values: np.ndarray) -> np.ndarray:
@@ -284,7 +297,96 @@ def _validate_video_timestamps(path: Path, fps: float, expected_frames: int) -> 
         raise RuntimeError(f"{path}: expected {expected_frames} frames, found {count}")
 
 
-def _check_paths(src: Path, dst: Path, overwrite: bool) -> None:
+def _parse_split_episodes(value: str) -> set[int]:
+    episodes: set[int] = set()
+    for chunk in str(value).split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if ":" in chunk:
+            start_s, end_s = chunk.split(":", 1)
+            start, end = int(start_s), int(end_s)
+            if end < start:
+                raise SystemExit(f"invalid split range: {chunk!r}")
+            episodes.update(range(start, end))
+        else:
+            episodes.add(int(chunk))
+    return episodes
+
+
+def _format_split_ranges(indices: list[int]) -> str:
+    if not indices:
+        return "0:0"
+    ranges: list[tuple[int, int]] = []
+    start = previous = indices[0]
+    for index in indices[1:]:
+        if index == previous + 1:
+            previous = index
+            continue
+        ranges.append((start, previous + 1))
+        start = previous = index
+    ranges.append((start, previous + 1))
+    return ",".join(f"{range_start}:{range_end}" for range_start, range_end in ranges)
+
+
+def _build_splits(source_splits: dict | None, kept_plans: list[dict]) -> dict[str, str]:
+    source_splits = source_splits or {}
+    if not source_splits:
+        return {"train": f"0:{len(kept_plans)}"}
+
+    episode_to_split: dict[int, str] = {}
+    for split_name, value in source_splits.items():
+        for episode_index in _parse_split_episodes(value):
+            previous = episode_to_split.get(episode_index)
+            if previous is not None and previous != split_name:
+                raise SystemExit(
+                    f"episode {episode_index} appears in splits {previous!r} and {split_name!r}"
+                )
+            episode_to_split[episode_index] = split_name
+
+    new_by_split: dict[str, list[int]] = {}
+    unassigned: list[int] = []
+    for new_index, plan in enumerate(kept_plans):
+        split_name = episode_to_split.get(plan["episode_index"])
+        if split_name is None:
+            unassigned.append(plan["episode_index"])
+            split_name = "train"
+        new_by_split.setdefault(split_name, []).append(new_index)
+
+    if unassigned:
+        print(f"warning: episodes {unassigned} are not in any source split; assigning them to train")
+    for split_name in source_splits:
+        if split_name not in new_by_split:
+            print(f"warning: split {split_name!r} has no kept episodes; omitted")
+
+    splits: dict[str, str] = {}
+    for split_name, indices in new_by_split.items():
+        indices = sorted(indices)
+        splits[split_name] = _format_split_ranges(indices)
+        if any(right != left + 1 for left, right in zip(indices, indices[1:])):
+            print(f"warning: split {split_name!r} is non-contiguous: {splits[split_name]}")
+    return splits
+
+
+def _replace_output(temp_root: Path, dst: Path) -> None:
+    backup = None
+    if dst.exists():
+        backup = dst.with_name(f".{dst.name}.bak-{uuid.uuid4().hex}")
+        dst.rename(backup)
+    try:
+        os.replace(temp_root, dst)
+    except Exception:
+        if backup is not None and not dst.exists():
+            try:
+                backup.rename(dst)
+            except Exception:
+                print(f"warning: previous output kept at {backup}")
+        raise
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _check_paths(src: Path, dst: Path, overwrite: bool) -> tuple[Path, Path]:
     src = src.resolve()
     dst = dst.resolve()
     if not (src / "meta" / "info.json").is_file():
@@ -294,9 +396,11 @@ def _check_paths(src: Path, dst: Path, overwrite: bool) -> None:
             "--dst must not be the source directory, inside it, or a parent of it"
         )
     if dst.exists():
+        if not dst.is_dir():
+            raise SystemExit(f"{dst} exists and is not a directory")
         if not overwrite:
             raise SystemExit(f"{dst} already exists; pass --overwrite to replace it")
-        shutil.rmtree(dst)
+    return src, dst
 
 
 def trim(
@@ -343,11 +447,14 @@ def trim(
         print(f"warning: image features keep their source statistics: {', '.join(image_keys)}")
 
     data = _read_data(src)
+    data_schema = _read_data_schema(src)
     episodes_meta = _read_episode_metadata(src)
     if "episode_index" not in data.columns:
         raise SystemExit("data parquet has no episode_index column")
 
     state_all = np.asarray(data[state_key].to_list(), dtype=np.float64)
+    if state_all.ndim == 1:
+        state_all = state_all[:, None]
     scale = _motion_scale(state_all)
 
     plans = []
@@ -365,6 +472,8 @@ def trim(
             })
             continue
         state = np.asarray(rows[state_key].to_list(), dtype=np.float64)
+        if state.ndim == 1:
+            state = state[:, None]
         start, end, active_frames, status = _find_trim_range(
             state, scale, threshold, buffer, gap_frames, min_run_frames,
             min_active_frames, trim_start, trim_end,
@@ -433,112 +542,142 @@ def trim(
     if dry_run:
         return summary
 
-    _check_paths(src, dst, overwrite)
-    dst.mkdir(parents=True)
+    src, dst = _check_paths(src, dst, overwrite)
+    summary["src"] = str(src)
+    summary["dst"] = str(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    final_dst = dst
+    temp_root = Path(tempfile.mkdtemp(prefix=f".{dst.name}.tmp-", dir=dst.parent))
+    dst = temp_root
+    try:
+        # Data rows: keep the planned ranges, renumber every bookkeeping column.
+        out_frames = []
+        global_index = 0
+        for new_episode_index, plan in enumerate(kept_plans):
+            rows = plan["rows"].iloc[plan["start"]:plan["end"]].copy()
+            length = len(rows)
+            rows["episode_index"] = new_episode_index
+            rows["frame_index"] = np.arange(length, dtype=np.int64)
+            rows["timestamp"] = (np.arange(length, dtype=np.float64) / fps).astype(np.float32)
+            rows["index"] = np.arange(global_index, global_index + length, dtype=np.int64)
+            out_frames.append(rows)
+            global_index += length
+        out_data = pd.concat(out_frames, ignore_index=True)
+        data_path_pattern = info.get(
+            "data_path", "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
+        )
+        data_path = dst / data_path_pattern.format(chunk_index=0, file_index=0)
+        data_path.parent.mkdir(parents=True, exist_ok=True)
+        data_table = (
+            pa.Table.from_pandas(out_data, schema=data_schema, preserve_index=False)
+            if data_schema is not None
+            else pa.Table.from_pandas(out_data, preserve_index=False)
+        )
+        if data_schema is not None:
+            preserved = {
+                key: value
+                for key, value in (data_schema.metadata or {}).items()
+                if key != b"pandas"
+            }
+            if preserved:
+                data_table = data_table.replace_schema_metadata(
+                    {**(data_table.schema.metadata or {}), **preserved}
+                )
+        pq.write_table(data_table, data_path)
 
-    # Data rows: keep the planned ranges, renumber every bookkeeping column.
-    out_frames = []
-    global_index = 0
-    for new_episode_index, plan in enumerate(kept_plans):
-        rows = plan["rows"].iloc[plan["start"]:plan["end"]].copy()
-        length = len(rows)
-        rows["episode_index"] = new_episode_index
-        rows["frame_index"] = np.arange(length, dtype=np.int64)
-        rows["timestamp"] = (np.arange(length, dtype=np.float64) / fps).astype(np.float32)
-        rows["index"] = np.arange(global_index, global_index + length, dtype=np.int64)
-        out_frames.append(rows)
-        global_index += length
-    out_data = pd.concat(out_frames, ignore_index=True)
-    data_path = dst / "data" / "chunk-000" / "file-000.parquet"
-    data_path.parent.mkdir(parents=True, exist_ok=True)
-    out_data.to_parquet(data_path, index=False)
+        if reencode_video:
+            _reencode_videos(src, dst, kept_plans, info, fps, video_keys, video_crf, video_preset)
+        elif (src / "videos").exists():
+            # Copy video bytes exactly; only the episode windows move.
+            shutil.copytree(src / "videos", dst / "videos")
 
-    if reencode_video:
-        _reencode_videos(src, dst, kept_plans, info, fps, video_keys, video_crf, video_preset)
-    elif (src / "videos").exists():
-        # Copy video bytes exactly; only the episode windows move.
-        shutil.copytree(src / "videos", dst / "videos")
-
-    # Copy non-index metadata, then replace info/stats/episodes.
-    meta_dst = dst / "meta"
-    meta_dst.mkdir(parents=True, exist_ok=True)
-    for path in (src / "meta").iterdir():
-        if path.name in {"info.json", "stats.json", "episodes"}:
-            continue
-        target = meta_dst / path.name
-        if path.is_dir():
-            shutil.copytree(path, target)
-        else:
-            shutil.copy2(path, target)
-
-    if (meta_dst / "subtasks.parquet").exists():
-        print("warning: copied meta/subtasks.parquet without remapping frame indices")
-
-    # Episode metadata: preserve every column, update the rows we keep.
-    episode_rows = []
-    global_index = 0
-    video_cursor = {key: 0.0 for key in video_keys}
-    for new_episode_index, plan in enumerate(kept_plans):
-        episode = plan["episode_meta"].to_dict()
-        length = plan["end"] - plan["start"]
-        episode["episode_index"] = new_episode_index
-        episode["length"] = length
-        episode["data/chunk_index"] = 0
-        episode["data/file_index"] = 0
-        episode["dataset_from_index"] = global_index
-        episode["dataset_to_index"] = global_index + length
-        episode["meta/episodes/chunk_index"] = 0
-        episode["meta/episodes/file_index"] = 0
-        for video_key in video_keys:
-            from_key = f"videos/{video_key}/from_timestamp"
-            to_key = f"videos/{video_key}/to_timestamp"
-            if from_key not in episode:
+        # Copy non-index metadata, then replace info/stats/episodes.
+        meta_dst = dst / "meta"
+        meta_dst.mkdir(parents=True, exist_ok=True)
+        for path in (src / "meta").iterdir():
+            if path.name in {"info.json", "stats.json", "episodes"}:
                 continue
-            if reencode_video:
-                episode[from_key] = video_cursor[video_key]
-                episode[to_key] = video_cursor[video_key] + length / fps
-                episode[f"videos/{video_key}/chunk_index"] = 0
-                episode[f"videos/{video_key}/file_index"] = 0
-                video_cursor[video_key] += length / fps
+            target = meta_dst / path.name
+            if path.is_dir():
+                shutil.copytree(path, target)
             else:
-                original_from = float(episode[from_key])
-                episode[from_key] = original_from + plan["start"] / fps
-                episode[to_key] = original_from + plan["end"] / fps
-        rows = out_data.iloc[global_index:global_index + length]
-        for feature_name, feature in features.items():
-            dtype = feature.get("dtype", "")
-            if dtype in {"video", "image"}:
-                continue
-            values = np.asarray(rows[feature_name].to_list(), dtype=np.float64)
-            episode.update(_stats_columns(feature_name, _stats_for_buffer(values, _feature_is_integer(feature_name, dtype))))
-        episode_rows.append(episode)
-        global_index += length
-    episodes_path = meta_dst / "episodes" / "chunk-000" / "file-000.parquet"
-    episodes_path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(episode_rows).to_parquet(episodes_path, index=False)
+                shutil.copy2(path, target)
 
-    # Global statistics: recompute numeric features; keep the source video stats.
-    source_stats = json.loads((src / "meta" / "stats.json").read_text())
-    global_stats = _global_stats(out_data, features)
-    for name, feature in features.items():
-        if feature.get("dtype") in {"video", "image"} and name in source_stats:
-            global_stats[name] = source_stats[name]
-    (meta_dst / "stats.json").write_text(json.dumps(global_stats, indent=4) + "\n")
+        if (meta_dst / "subtasks.parquet").exists():
+            print("warning: copied meta/subtasks.parquet without remapping frame indices")
 
-    info["total_episodes"] = len(kept_plans)
-    info["total_frames"] = total_after
-    info["splits"] = {"train": f"0:{len(kept_plans)}"}
-    if "total_videos" in info and info["total_videos"] is not None:
-        info["total_videos"] = len(video_keys) if reencode_video else len(kept_plans) * len(video_keys)
-    if reencode_video:
-        for video_key in video_keys:
-            video_info = info["features"][video_key].setdefault("info", {})
-            video_info["video.codec"] = "h264"
-            video_info["video.pix_fmt"] = "yuv420p"
-    (meta_dst / "info.json").write_text(json.dumps(info, indent=4) + "\n")
-    (dst / "trim_report.json").write_text(json.dumps(summary, indent=4) + "\n")
-    if validate:
-        _validate(src, dst, kept_plans, total_after, validate_frames, pixel_exact=not reencode_video)
+        # Episode metadata: preserve every column, update the rows we keep.
+        episode_rows = []
+        global_index = 0
+        video_cursor = {key: 0.0 for key in video_keys}
+        for new_episode_index, plan in enumerate(kept_plans):
+            episode = plan["episode_meta"].to_dict()
+            length = plan["end"] - plan["start"]
+            episode["episode_index"] = new_episode_index
+            episode["length"] = length
+            episode["data/chunk_index"] = 0
+            episode["data/file_index"] = 0
+            episode["dataset_from_index"] = global_index
+            episode["dataset_to_index"] = global_index + length
+            episode["meta/episodes/chunk_index"] = 0
+            episode["meta/episodes/file_index"] = 0
+            for video_key in video_keys:
+                from_key = f"videos/{video_key}/from_timestamp"
+                to_key = f"videos/{video_key}/to_timestamp"
+                if from_key not in episode:
+                    continue
+                if reencode_video:
+                    episode[from_key] = video_cursor[video_key]
+                    episode[to_key] = video_cursor[video_key] + length / fps
+                    episode[f"videos/{video_key}/chunk_index"] = 0
+                    episode[f"videos/{video_key}/file_index"] = 0
+                    video_cursor[video_key] += length / fps
+                else:
+                    original_from = float(episode[from_key])
+                    episode[from_key] = original_from + plan["start"] / fps
+                    episode[to_key] = original_from + plan["end"] / fps
+            rows = out_data.iloc[global_index:global_index + length]
+            for feature_name, feature in features.items():
+                dtype = feature.get("dtype", "")
+                if dtype in {"video", "image"}:
+                    continue
+                values = np.asarray(rows[feature_name].to_list(), dtype=np.float64)
+                episode.update(_stats_columns(feature_name, _stats_for_buffer(values, _feature_is_integer(feature_name, dtype))))
+            episode_rows.append(episode)
+            global_index += length
+        episodes_path = meta_dst / "episodes" / "chunk-000" / "file-000.parquet"
+        episodes_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(episode_rows).to_parquet(episodes_path, index=False)
+
+        # Global statistics: recompute numeric features; keep the source video stats.
+        source_stats = json.loads((src / "meta" / "stats.json").read_text())
+        global_stats = _global_stats(out_data, features)
+        for name, feature in features.items():
+            if feature.get("dtype") in {"video", "image"} and name in source_stats:
+                global_stats[name] = source_stats[name]
+        (meta_dst / "stats.json").write_text(json.dumps(global_stats, indent=4) + "\n")
+
+        info["total_episodes"] = len(kept_plans)
+        info["total_frames"] = total_after
+        info["splits"] = _build_splits(info.get("splits"), kept_plans)
+        if "total_videos" in info and info["total_videos"] is not None:
+            info["total_videos"] = len(video_keys) if reencode_video else len(kept_plans) * len(video_keys)
+        if reencode_video:
+            for video_key in video_keys:
+                video_info = info["features"][video_key].setdefault("info", {})
+                video_info["video.codec"] = "h264"
+                video_info["video.pix_fmt"] = "yuv420p"
+        (meta_dst / "info.json").write_text(json.dumps(info, indent=4) + "\n")
+        (dst / "trim_report.json").write_text(json.dumps(summary, indent=4) + "\n")
+        if validate:
+            _validate(
+                src, dst, kept_plans, total_after, validate_frames,
+                pixel_exact=not reencode_video,
+            )
+        _replace_output(dst, final_dst)
+    except BaseException:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
     return summary
 
 
