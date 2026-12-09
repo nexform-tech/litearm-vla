@@ -32,6 +32,9 @@ for key in sorted(info["features"]):
 PY
 ```
 
+Recorders often leave a long idle head and tail. Trim them before a long
+training run; see [Dataset trimming](dataset-trimming.md).
+
 The state and action dimensions must match the adapter you plan to deploy.
 An 8-D dataset uses `litearm_grip_camera`, which requires the fixed `wrist`
 and `front` cameras. The current plugin does not ship a single-camera 8-D

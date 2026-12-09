@@ -13,6 +13,8 @@ record demonstrations, train policies, and deploy checkpoints on the real arm.
 ## Tasks
 
 - [Record](record.md): capture 7-D or 8-D demonstrations on a station.
+- [Trim datasets](dataset-trimming.md): remove idle head and tail frames and
+  optionally shrink videos.
 - [Train](train.md): train ACT or fine-tune a policy on a local dataset.
 - [Deploy](deploy.md): run a checkpoint on the real arm.
 - [Resource management](resource-management.md): name, register, and archive assets.

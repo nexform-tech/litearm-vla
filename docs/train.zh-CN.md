@@ -31,6 +31,9 @@ for key in sorted(info["features"]):
 PY
 ```
 
+采集数据常在开头和结尾留下较长的静止段。长时间训练前先裁剪；见
+[数据集裁剪](dataset-trimming.zh-CN.md)。
+
 state 和 action 维度必须与计划部署的适配器一致。8 维数据集使用
 `litearm_grip_camera`，它要求固定的 `wrist` 和 `front` 两路相机。当前插件
 没有单相机 8 维适配器；单相机采集在部署前需要匹配的适配器。7 维数据集使用

@@ -66,6 +66,7 @@ recipes/deploy.sh
 - [Setup](docs/setup.md)
 - [Architecture](docs/architecture.md)
 - [Record](docs/record.md)
+- [Dataset trimming](docs/dataset-trimming.md)
 - [Train](docs/train.md)
 - [Deploy](docs/deploy.md)
 - [Resource management](docs/resource-management.md)
@@ -75,7 +76,7 @@ recipes/deploy.sh
 
 | Path | Purpose |
 | --- | --- |
-| `docs/` | Bilingual guides for setup, record, train, deploy, and resources |
+| `docs/` | Bilingual guides for setup, record, dataset trimming, train, deploy, and resources |
 | `stations/` | Per-station device paths and camera configuration |
 | `tasks/` | Task cards with instructions and success criteria |
 | `recipes/` | Copy-paste commands that call LeRobot CLIs |
