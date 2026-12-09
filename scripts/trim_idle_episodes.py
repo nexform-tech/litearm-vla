@@ -33,8 +33,9 @@ Video modes:
   quality with ``--video-crf`` and ``--video-preset``.
 
 Numerical statistics are recomputed; image/video statistics are kept from the
-source because they are sampled rather than frame-exact. Re-encoding shifts the
-pixel statistics slightly.
+source because they are sampled rather than frame-exact. Their ``count`` is the
+source sample count, not the kept frame count. Re-encoding shifts the pixel
+statistics slightly.
 """
 
 from __future__ import annotations
@@ -288,8 +289,10 @@ def _check_paths(src: Path, dst: Path, overwrite: bool) -> None:
     dst = dst.resolve()
     if not (src / "meta" / "info.json").is_file():
         raise SystemExit(f"{src} does not look like a LeRobot dataset (missing meta/info.json)")
-    if dst == src or src in dst.parents:
-        raise SystemExit("--dst must not be the source directory or inside it")
+    if dst == src or dst in src.parents or src in dst.parents:
+        raise SystemExit(
+            "--dst must not be the source directory, inside it, or a parent of it"
+        )
     if dst.exists():
         if not overwrite:
             raise SystemExit(f"{dst} already exists; pass --overwrite to replace it")
