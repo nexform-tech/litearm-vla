@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Trim idle head/tail frames from a LeRobot v3.0 dataset without re-encoding video.
+"""Trim idle head/tail frames from a LeRobot v3.0 dataset.
 
-The source dataset is never modified. The output is a new dataset whose episodes
-keep the original video files and only move the per-episode video windows.
+The source dataset is never modified. By default the output keeps the original
+video files byte-for-byte and only moves the per-episode video windows. Pass
+``--reencode-video`` to cut the kept frames into new, smaller videos instead.
 
 Run it with the LeRobot environment, not the system Python:
 
@@ -16,10 +17,24 @@ joint's frame-to-frame motion by that joint's 1st-99th percentile range, so
 ``--threshold 0.005`` means "0.5% of the joint range per frame". The output root
 also gets ``trim_report.json`` with the per-episode head/tail decision.
 
-Video is copied byte-for-byte and never re-encoded. The script only rewrites the
-parquet rows, the per-episode ``from_timestamp``/``to_timestamp`` windows, and the
-statistics. Numerical statistics are recomputed; image/video statistics are kept
-from the source because they are sampled rather than frame-exact.
+To write a smaller, lossy dataset:
+
+    envs/lerobot-0.4.4/.venv/bin/python scripts/trim_idle_episodes.py \\
+        --src data/litearm-pick-place-v10 \\
+        --dst data/litearm-pick-place-v10-trimmed-compact \\
+        --reencode-video --video-crf 23 --video-preset veryfast
+
+Video modes:
+
+- default: copy the source mp4 bytes and update the per-episode windows. Fast and
+  lossless, but the dropped frames stay in the file as unreferenced bytes.
+- ``--reencode-video``: re-encode the kept frames with PyAV/libx264 and write one
+  new mp4 per camera. Smaller output, but lossy and slower. Control the size and
+  quality with ``--video-crf`` and ``--video-preset``.
+
+Numerical statistics are recomputed; image/video statistics are kept from the
+source because they are sampled rather than frame-exact. Re-encoding shifts the
+pixel statistics slightly.
 """
 
 from __future__ import annotations
@@ -144,6 +159,130 @@ def _global_stats(df: pd.DataFrame, features: dict) -> dict:
     return out
 
 
+def _reencode_videos(
+    src: Path,
+    dst: Path,
+    kept_plans: list[dict],
+    info: dict,
+    fps: float,
+    video_keys: list[str],
+    video_crf: int,
+    video_preset: str,
+) -> None:
+    """Cut the kept ranges out of the source videos and encode one mp4 per camera."""
+    try:
+        import av
+        from av.video.frame import PictureType
+    except ImportError as exc:
+        raise SystemExit("--reencode-video needs PyAV (use the lerobot environment)") from exc
+    from fractions import Fraction
+
+    if not float(fps).is_integer():
+        raise SystemExit("--reencode-video currently requires an integer fps")
+    frame_time_base = Fraction(1, int(fps))
+
+    for video_key in video_keys:
+        feature = info["features"][video_key]
+        height, width = int(feature["shape"][0]), int(feature["shape"][1])
+        output_video = dst / info["video_path"].format(
+            video_key=video_key, chunk_index=0, file_index=0
+        )
+        output_video.parent.mkdir(parents=True, exist_ok=True)
+
+        container = av.open(
+            str(output_video), mode="w", format="mp4", options={"movflags": "faststart"}
+        )
+        stream = container.add_stream("libx264", rate=int(fps))
+        stream.width = width
+        stream.height = height
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"crf": str(video_crf), "preset": video_preset}
+        output_index = 0
+        expected_frames = 0
+        try:
+            for plan in kept_plans:
+                episode = plan["episode_meta"]
+                chunk_key = f"videos/{video_key}/chunk_index"
+                file_key = f"videos/{video_key}/file_index"
+                from_key = f"videos/{video_key}/from_timestamp"
+                if from_key not in episode or chunk_key not in episode or file_key not in episode:
+                    raise SystemExit(
+                        f"episode {plan['episode_index']} has no {video_key} metadata"
+                    )
+                source_video = src / info["video_path"].format(
+                    video_key=video_key,
+                    chunk_index=int(episode[chunk_key]),
+                    file_index=int(episode[file_key]),
+                )
+                if not source_video.is_file():
+                    raise SystemExit(f"missing source video: {source_video}")
+
+                start_s = float(episode[from_key]) + plan["start"] / fps
+                length = plan["end"] - plan["start"]
+                target_index = int(round(start_s * fps))
+                written = 0
+                with av.open(str(source_video)) as source:
+                    source_stream = source.streams.video[0]
+                    source.seek(
+                        int(start_s / float(source_stream.time_base)),
+                        stream=source_stream,
+                        backward=True,
+                    )
+                    for frame in source.decode(source_stream):
+                        if frame.time is None:
+                            continue
+                        if int(round(frame.time * fps)) < target_index:
+                            continue
+                        if written >= length:
+                            break
+                        frame = frame.reformat(width=width, height=height, format="yuv420p")
+                        # Keep the source's I/P frame types from forcing keyframes in the output.
+                        frame.pict_type = int(PictureType.NONE)
+                        frame.pts = output_index
+                        frame.time_base = frame_time_base
+                        for packet in stream.encode(frame):
+                            container.mux(packet)
+                        written += 1
+                        output_index += 1
+                if written != length:
+                    raise RuntimeError(
+                        f"{video_key}: episode {plan['episode_index']} expected {length} frames, "
+                        f"decoded {written} from {source_video}"
+                    )
+                expected_frames += length
+
+            for packet in stream.encode():
+                container.mux(packet)
+        finally:
+            container.close()
+
+        _validate_video_timestamps(output_video, fps, expected_frames)
+        print(
+            f"re-encoded {video_key}: {expected_frames} frames, "
+            f"{output_video.stat().st_size / 1e6:.1f} MB"
+        )
+
+
+def _validate_video_timestamps(path: Path, fps: float, expected_frames: int) -> None:
+    """Check that the new video has exactly one frame per timestamp on the fps grid."""
+    import av
+
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        count = 0
+        for frame in container.decode(stream):
+            if frame.time is None:
+                raise RuntimeError(f"{path}: frame {count} has no timestamp")
+            expected = count / fps
+            if abs(frame.time - expected) > 1e-4:
+                raise RuntimeError(
+                    f"{path}: frame {count} has timestamp {frame.time:.6f}, expected {expected:.6f}"
+                )
+            count += 1
+    if count != expected_frames:
+        raise RuntimeError(f"{path}: expected {expected_frames} frames, found {count}")
+
+
 def _check_paths(src: Path, dst: Path, overwrite: bool) -> None:
     src = src.resolve()
     dst = dst.resolve()
@@ -174,6 +313,9 @@ def trim(
     state_key: str,
     validate: bool,
     validate_frames: int,
+    reencode_video: bool,
+    video_crf: int,
+    video_preset: str,
 ) -> dict:
     info_path = src / "meta" / "info.json"
     if not info_path.is_file():
@@ -255,6 +397,9 @@ def trim(
         "threshold": threshold,
         "buffer": buffer,
         "state_key": state_key,
+        "video_mode": "reencode" if reencode_video else "copy",
+        "video_crf": video_crf if reencode_video else None,
+        "video_preset": video_preset if reencode_video else None,
         "episodes_before": len(plans),
         "episodes_after": len(kept_plans),
         "frames_before": total_before,
@@ -268,6 +413,10 @@ def trim(
 
     print(f"source: {src}")
     print(f"videos: {', '.join(video_keys) or '(none)'}  fps={fps:g}  state_key={state_key}")
+    if reencode_video:
+        print(f"video_mode=reencode  crf={video_crf}  preset={video_preset}")
+    else:
+        print("video_mode=copy (pass --reencode-video to shrink the output)")
     print(f"threshold={threshold:g}  buffer={buffer}  gap={gap_frames}  min_run={min_run_frames}")
     print(f"{'ep':>4} {'len':>5} {'trim_head':>9} {'trim_tail':>9} {'kept':>5}  status")
     for plan in plans:
@@ -301,8 +450,10 @@ def trim(
     data_path.parent.mkdir(parents=True, exist_ok=True)
     out_data.to_parquet(data_path, index=False)
 
-    # Copy video bytes exactly; only the episode windows move.
-    if (src / "videos").exists():
+    if reencode_video:
+        _reencode_videos(src, dst, kept_plans, info, fps, video_keys, video_crf, video_preset)
+    elif (src / "videos").exists():
+        # Copy video bytes exactly; only the episode windows move.
         shutil.copytree(src / "videos", dst / "videos")
 
     # Copy non-index metadata, then replace info/stats/episodes.
@@ -323,6 +474,7 @@ def trim(
     # Episode metadata: preserve every column, update the rows we keep.
     episode_rows = []
     global_index = 0
+    video_cursor = {key: 0.0 for key in video_keys}
     for new_episode_index, plan in enumerate(kept_plans):
         episode = plan["episode_meta"].to_dict()
         length = plan["end"] - plan["start"]
@@ -339,9 +491,16 @@ def trim(
             to_key = f"videos/{video_key}/to_timestamp"
             if from_key not in episode:
                 continue
-            original_from = float(episode[from_key])
-            episode[from_key] = original_from + plan["start"] / fps
-            episode[to_key] = original_from + plan["end"] / fps
+            if reencode_video:
+                episode[from_key] = video_cursor[video_key]
+                episode[to_key] = video_cursor[video_key] + length / fps
+                episode[f"videos/{video_key}/chunk_index"] = 0
+                episode[f"videos/{video_key}/file_index"] = 0
+                video_cursor[video_key] += length / fps
+            else:
+                original_from = float(episode[from_key])
+                episode[from_key] = original_from + plan["start"] / fps
+                episode[to_key] = original_from + plan["end"] / fps
         rows = out_data.iloc[global_index:global_index + length]
         for feature_name, feature in features.items():
             dtype = feature.get("dtype", "")
@@ -367,11 +526,16 @@ def trim(
     info["total_frames"] = total_after
     info["splits"] = {"train": f"0:{len(kept_plans)}"}
     if "total_videos" in info and info["total_videos"] is not None:
-        info["total_videos"] = len(kept_plans) * len(video_keys)
+        info["total_videos"] = len(video_keys) if reencode_video else len(kept_plans) * len(video_keys)
+    if reencode_video:
+        for video_key in video_keys:
+            video_info = info["features"][video_key].setdefault("info", {})
+            video_info["video.codec"] = "h264"
+            video_info["video.pix_fmt"] = "yuv420p"
     (meta_dst / "info.json").write_text(json.dumps(info, indent=4) + "\n")
     (dst / "trim_report.json").write_text(json.dumps(summary, indent=4) + "\n")
     if validate:
-        _validate(src, dst, kept_plans, total_after, validate_frames)
+        _validate(src, dst, kept_plans, total_after, validate_frames, pixel_exact=not reencode_video)
     return summary
 
 
@@ -381,6 +545,7 @@ def _validate(
     kept_plans: list[dict],
     total_after: int,
     validate_frames: int,
+    pixel_exact: bool,
 ) -> None:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -406,6 +571,7 @@ def _validate(
     # Compare the first and last kept frame of a few episodes against the source.
     stride = max(1, len(kept_plans) // validate_frames)
     checked = 0
+    min_psnr = float("inf")
     for new_episode_index in range(0, len(kept_plans), stride):
         if checked >= validate_frames:
             break
@@ -418,14 +584,27 @@ def _validate(
             for video_key in trimmed.meta.video_keys:
                 before = source[old_base + plan["start"] + relative][video_key]
                 after = trimmed[new_base + relative][video_key]
-                difference = (before - after).abs().max().item()
-                if difference > 1e-6:
-                    raise AssertionError(
-                        f"frame mismatch: episode {plan['episode_index']} -> {new_episode_index}, "
-                        f"relative {relative}, {video_key}, max difference {difference}"
-                    )
+                if pixel_exact:
+                    difference = (before - after).abs().max().item()
+                    if difference > 1e-6:
+                        raise AssertionError(
+                            f"frame mismatch: episode {plan['episode_index']} -> {new_episode_index}, "
+                            f"relative {relative}, {video_key}, max difference {difference}"
+                        )
+                else:
+                    mse = ((before - after) ** 2).mean().item()
+                    psnr = 10 * np.log10(1.0 / max(mse, 1e-12))
+                    min_psnr = min(min_psnr, psnr)
+                    if psnr < 30.0:
+                        raise AssertionError(
+                            f"low PSNR: episode {plan['episode_index']} -> {new_episode_index}, "
+                            f"relative {relative}, {video_key}, {psnr:.1f} dB"
+                        )
         checked += 1
-    print(f"validated: {checked} episodes are pixel-identical at both kept boundaries")
+    if pixel_exact:
+        print(f"validated: {checked} episodes are pixel-identical at both kept boundaries")
+    else:
+        print(f"validated: {checked} episodes, min boundary PSNR {min_psnr:.1f} dB")
 
 
 def main() -> None:
@@ -446,6 +625,17 @@ def main() -> None:
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--no-validate", action="store_true")
     parser.add_argument("--validate-frames", type=int, default=3)
+    parser.add_argument(
+        "--reencode-video",
+        action="store_true",
+        help="Re-encode the kept frames with ffmpeg instead of copying the source mp4",
+    )
+    parser.add_argument("--video-crf", type=int, default=23, help="libx264 CRF (lower is higher quality)")
+    parser.add_argument(
+        "--video-preset",
+        default="veryfast",
+        help="libx264 preset (default: veryfast; medium/slow keep slightly more detail)",
+    )
     args = parser.parse_args()
     trim(
         src=args.src,
@@ -464,6 +654,9 @@ def main() -> None:
         state_key=args.state_key,
         validate=not args.no_validate,
         validate_frames=args.validate_frames,
+        reencode_video=args.reencode_video,
+        video_crf=args.video_crf,
+        video_preset=args.video_preset,
     )
 
 
