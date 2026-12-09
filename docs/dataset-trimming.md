@@ -92,8 +92,9 @@ The output is a complete LeRobot v3.0 dataset:
 - `trim_report.json` records the per-episode decision and the video mode.
 
 Numeric statistics are recomputed. Image and video statistics are copied from
-the source because they are sampled rather than frame-exact. Re-encoding shifts
-the pixel statistics slightly.
+the source because they are sampled rather than frame-exact; their `count` is
+the source sample count, not the kept frame count. Re-encoding shifts the pixel
+statistics slightly.
 
 ## Parameters
 

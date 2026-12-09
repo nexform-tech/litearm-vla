@@ -85,7 +85,8 @@ envs/lerobot-0.4.4/.venv/bin/python scripts/trim_idle_episodes.py \
 - `trim_report.json` 记录每条 episode 的裁剪决定和视频模式。
 
 数值统计会重新计算。图像和视频统计沿用源数据，因为这些统计基于采样而非
-逐帧精确值；重编码会带来轻微偏移。
+逐帧精确值；其中 `count` 是源数据的采样数量，不是裁剪后的帧数。重编码会
+带来轻微偏移。
 
 ## 参数
 
