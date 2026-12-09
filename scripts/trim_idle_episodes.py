@@ -175,9 +175,17 @@ def trim(
     validate: bool,
     validate_frames: int,
 ) -> dict:
-    info = json.loads((src / "meta" / "info.json").read_text())
+    info_path = src / "meta" / "info.json"
+    if not info_path.is_file():
+        raise SystemExit(f"{src} does not look like a LeRobot dataset (missing meta/info.json)")
+    info = json.loads(info_path.read_text())
     if info.get("codebase_version") != "v3.0":
-        raise SystemExit(f"expected LeRobot v3.0, got {info.get('codebase_version')!r}")
+        raise SystemExit(
+            f"expected LeRobot v3.0, got {info.get('codebase_version')!r}. "
+            "Convert a v2.1 dataset first, for example:\n"
+            "  python -m lerobot.datasets.v30.convert_dataset_v21_to_v30 "
+            "--repo-id <dataset-dir-name> --root <parent-dir> --push-to-hub=false"
+        )
     fps = float(info["fps"])
     features = info["features"]
     if state_key not in features:
