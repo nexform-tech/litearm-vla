@@ -1,0 +1,21 @@
+# Version compatibility for the LiteArm LeRobot workspace.
+# Update this file when the plugin, LeRobot, Python, or SDK changes.
+
+matrix:
+  - lerobot: "0.4.4"
+    python: "3.10"
+    plugin: "lerobot_robot_litearm"
+    plugin_constraint: ">=0.4.4,<0.8"
+    record: "plugin tests pass; physical acceptance pending"
+    train: "upstream 0.4.4"
+    deploy: "interface tests pass; physical acceptance pending"
+    notes: "Current workspace path."
+
+  - lerobot: "0.7.0"
+    python: "3.12"
+    plugin: "lerobot_robot_litearm"
+    plugin_constraint: ">=0.4.4,<0.8"
+    record: "not validated"
+    train: "not validated"
+    deploy: "plugin discovery and CLI help only"
+    notes: "Future path; see docs/upgrade-lerobot.md."

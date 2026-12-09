@@ -1,0 +1,13 @@
+# Policy registry. One entry per trained checkpoint.
+# A local checkpoint path points at checkpoints/last/pretrained_model.
+
+policies: []
+
+# Template for the first trained policy:
+# policies:
+#   - id: act_pick_place_v10
+#     base: act
+#     dataset: litearm-pick-place-v10
+#     checkpoint: outputs/train/act_pick_place_v10/checkpoints/last/pretrained_model
+#     lerobot: 0.4.4
+#     status: trained

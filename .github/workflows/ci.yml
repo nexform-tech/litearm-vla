@@ -1,11 +1,5 @@
-# Test gate for a repository that currently ships documentation only.
-#
-# Tests live in their own workflow: they run on pull requests, while the release
-# workflow runs on pushes to the default branch. Mixing the two means a broken
-# release blocks a pull request, or the reverse.
-#
-# Replace the test step with the project's real toolchain and test command as soon
-# as source code lands.
+# Documentation, manifest, and recipe checks for a workspace that ships no
+# pipeline code. Replace a step only when the corresponding artifact changes.
 name: CI
 
 on:
@@ -34,13 +28,53 @@ jobs:
           node-version: 22
 
       - name: Lint Markdown
-        run: npx --yes markdownlint-cli2@0.23.3 "README.md"
+        run: >
+          npx --yes markdownlint-cli2@0.23.3
+          "README.md" "README.zh-CN.md"
+          "docs/**/*.md" "tasks/**/*.md" "adr/**/*.md"
+
+      - name: Validate bilingual pairs
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            case "$file" in
+              *.zh-CN.md) continue ;;
+            esac
+            pair="${file%.md}.zh-CN.md"
+            test -s "$pair" || { echo "Missing translation: $pair"; exit 1; }
+          done < <(find README.md docs tasks adr -type f -name '*.md' | sort)
+
+      - name: Validate YAML
+        run: |
+          python3 -m pip install --user pyyaml
+          python3 - <<'PY'
+          import pathlib
+          import yaml
+
+          paths = list(pathlib.Path("registry").glob("*.yaml"))
+          paths += list(pathlib.Path("compat").glob("*.yaml"))
+          for path in paths:
+              with path.open(encoding="utf-8") as handle:
+                  yaml.safe_load(handle)
+              print("ok", path)
+          PY
+
+      - name: Validate shell recipes
+        run: |
+          set -euo pipefail
+          for script in recipes/*.sh; do
+            bash -n "$script"
+          done
 
       - name: Validate repository standards
         run: |
           set -euo pipefail
           test -s README.md
+          test -s README.zh-CN.md
           test -s LICENSE
+          grep -q "README.zh-CN.md" README.md
+          grep -q "README.md" README.zh-CN.md
           python3 -c "import json; json.load(open('.releaserc.json'))"
           python3 -c "import json; json.load(open('.markdownlint.json'))"
+          python3 -c "import json; json.load(open('stations/bench-a/cameras.json'))"
           echo "repository standards OK"
