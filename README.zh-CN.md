@@ -64,6 +64,7 @@ recipes/deploy.sh
 - [环境安装](docs/setup.zh-CN.md)
 - [架构](docs/architecture.zh-CN.md)
 - [采集](docs/record.zh-CN.md)
+- [数据集裁剪](docs/dataset-trimming.zh-CN.md)
 - [训练](docs/train.zh-CN.md)
 - [部署](docs/deploy.zh-CN.md)
 - [资源管理](docs/resource-management.zh-CN.md)
@@ -73,7 +74,7 @@ recipes/deploy.sh
 
 | 路径 | 作用 |
 | --- | --- |
-| `docs/` | 安装、采集、训练、部署和资源管理的中英文文档 |
+| `docs/` | 安装、采集、数据集裁剪、训练、部署和资源管理的中英文文档 |
 | `stations/` | 各工位的设备路径和相机配置 |
 | `tasks/` | 任务卡：指令、初始场景和成功判据 |
 | `recipes/` | 直接调用 LeRobot CLI 的命令配方 |

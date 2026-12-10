@@ -13,6 +13,7 @@
 ## 任务
 
 - [采集](record.zh-CN.md)：在工位上录制 7 维或 8 维示教数据。
+- [数据集裁剪](dataset-trimming.zh-CN.md)：去掉每集开头和结尾的静止帧，可选压缩视频。
 - [训练](train.zh-CN.md)：用本地数据集训练 ACT 或微调策略。
 - [部署](deploy.zh-CN.md)：在真机上运行 checkpoint。
 - [资源管理](resource-management.zh-CN.md)：命名、登记和归档资产。

@@ -17,6 +17,19 @@ datasets, checkpoints, calibrations, and evaluation runs.
 A dataset or policy version is immutable after release. Add a new version
 instead of overwriting a directory or a Hub revision.
 
+## Derived datasets
+
+Keep the source dataset and write each trimmed version to a new directory.
+Append a suffix that describes the treatment:
+
+| Output | Suffix | Use |
+| --- | --- | --- |
+| Lossless trim | `-trimmed` | Compare or re-encode later |
+| Re-encoded trim | `-trimmed-compact` | Training and storage |
+
+Register the derived dataset as its own entry with its own episode and frame
+counts. See [Dataset trimming](dataset-trimming.md).
+
 ## Local layout
 
 ```text
