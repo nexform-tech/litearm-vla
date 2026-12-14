@@ -96,8 +96,3 @@ recipes/deploy.sh
 | [litearm-cpp](https://github.com/nexform-tech/litearm-cpp) | C++ SDK |
 | [litearm-docs](https://github.com/nexform-tech/litearm-docs) | Product documentation |
 | [litearm-ros2](https://github.com/nexform-tech/litearm-ros2) | ROS 2 driver |
-
-## License
-
-Copyright © 2026 NEXFORM ROBOTICS. Licensed under the
-[Apache License 2.0](LICENSE).
